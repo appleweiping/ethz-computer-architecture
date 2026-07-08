@@ -1,0 +1,140 @@
+//
+// ETHz Computer Architecture Lab 5 -- L2C Stream Prefetcher
+//
+// A multi-way stream-buffer prefetcher in the style of the IBM POWER / Jouppi
+// stream prefetchers. It detects monotonic (ascending or descending) access
+// streams within a page and, once a stream is confirmed, runs a prefetch
+// window ahead of the demand stream, staying PREFETCH_DISTANCE lines ahead and
+// issuing PREFETCH_DEGREE lines per trigger. Unlike a fixed next-line
+// prefetcher it adapts to the stream direction and only fires on confirmed
+// streams, cutting useless prefetches; unlike the per-IP stride prefetcher it
+// tracks streams by address region, so it captures streaming access even when
+// it comes from many different IPs (e.g. memcpy / array sweeps).
+//
+
+#include "cache.h"
+
+#define STREAM_TABLE_SIZE   64     // number of concurrent streams tracked
+#define TRAIN_DISTANCE       4     // lines within which a stream is (re)trained
+#define PREFETCH_DEGREE      4     // prefetches issued per trigger
+#define PREFETCH_DISTANCE   16     // how many lines ahead the window runs
+
+// A monitored stream.
+class STREAM_TRACKER {
+  public:
+    uint64_t page;            // 4 KB page this stream lives in (0 == invalid)
+    uint64_t last_cl;         // last cache-line offset (within page) seen
+    int      direction;       // +1 ascending, -1 descending, 0 untrained
+    int      confidence;      // consecutive in-direction accesses
+    uint64_t prefetch_cl;     // furthest line already prefetched (within page)
+    uint32_t lru;             // LRU age for eviction
+
+    STREAM_TRACKER() : page(0), last_cl(0), direction(0),
+                       confidence(0), prefetch_cl(0), lru(0) {}
+};
+
+static STREAM_TRACKER streams[STREAM_TABLE_SIZE];
+
+// bump LRU so that `hit` becomes most-recently-used
+static void touch_lru(int hit)
+{
+    for (int i = 0; i < STREAM_TABLE_SIZE; i++)
+        if (streams[i].lru < streams[hit].lru)
+            streams[i].lru++;
+    streams[hit].lru = 0;
+}
+
+void CACHE::l2c_prefetcher_initialize()
+{
+    cout << "CPU " << cpu << " L2C stream prefetcher "
+         << "(degree=" << PREFETCH_DEGREE
+         << ", distance=" << PREFETCH_DISTANCE << ")" << endl;
+    for (int i = 0; i < STREAM_TABLE_SIZE; i++)
+        streams[i].lru = i;
+}
+
+uint32_t CACHE::l2c_prefetcher_operate(uint64_t addr, uint64_t ip,
+        uint8_t cache_hit, uint8_t type, uint32_t metadata_in)
+{
+    uint64_t cl_addr = addr >> LOG2_BLOCK_SIZE;             // global line address
+    uint64_t page    = addr >> LOG2_PAGE_SIZE;              // 4 KB page
+    uint64_t cl_off  = cl_addr & ((1ULL << (LOG2_PAGE_SIZE - LOG2_BLOCK_SIZE)) - 1);
+
+    // 1. Look for a tracker already following this page.
+    int idx = -1;
+    for (int i = 0; i < STREAM_TABLE_SIZE; i++)
+        if (streams[i].page == page && streams[i].page != 0) { idx = i; break; }
+
+    // 2. No tracker: allocate the LRU entry and start monitoring.
+    if (idx == -1) {
+        for (int i = 0; i < STREAM_TABLE_SIZE; i++)
+            if (streams[i].lru == (STREAM_TABLE_SIZE - 1)) { idx = i; break; }
+        streams[idx].page        = page;
+        streams[idx].last_cl     = cl_off;
+        streams[idx].direction   = 0;
+        streams[idx].confidence  = 0;
+        streams[idx].prefetch_cl = cl_off;
+        touch_lru(idx);
+        return metadata_in;   // need at least two accesses to know a direction
+    }
+
+    STREAM_TRACKER &s = streams[idx];
+
+    // 3. Determine the movement since the last access to this page.
+    int64_t delta = (int64_t)cl_off - (int64_t)s.last_cl;
+    if (delta == 0) { touch_lru(idx); return metadata_in; }  // same line twice
+
+    int dir = (delta > 0) ? 1 : -1;
+    if (dir == s.direction || s.direction == 0) {
+        // consistent (or first) direction -> gain confidence
+        if (llabs(delta) <= TRAIN_DISTANCE) s.confidence++;
+        s.direction = dir;
+    } else {
+        // direction reversed -> retrain this stream
+        s.direction   = dir;
+        s.confidence  = 0;
+        s.prefetch_cl = cl_off;
+    }
+    s.last_cl = cl_off;
+
+    // 4. Once the stream is confirmed, run the prefetch window ahead.
+    if (s.confidence >= 2) {
+        // keep the window at least PREFETCH_DISTANCE lines ahead of demand
+        int64_t target = (int64_t)cl_off + (int64_t)dir * PREFETCH_DISTANCE;
+        int issued = 0;
+        int64_t next = (int64_t)s.prefetch_cl + dir;
+        while (issued < PREFETCH_DEGREE &&
+               ((dir > 0 && next <= target) || (dir < 0 && next >= target))) {
+            // stay within the current 4 KB page (line offset in [0, lines_per_page))
+            int64_t lines_per_page = 1LL << (LOG2_PAGE_SIZE - LOG2_BLOCK_SIZE);
+            if (next < 0 || next >= lines_per_page) break;
+
+            uint64_t pf_addr = ((page << (LOG2_PAGE_SIZE - LOG2_BLOCK_SIZE)) + next)
+                               << LOG2_BLOCK_SIZE;
+
+            // fill into L2 while MSHRs are available, otherwise push to LLC
+            if (MSHR.occupancy < (MSHR.SIZE >> 1))
+                prefetch_line(ip, addr, pf_addr, FILL_L2, 0);
+            else
+                prefetch_line(ip, addr, pf_addr, FILL_LLC, 0);
+
+            s.prefetch_cl = next;
+            next += dir;
+            issued++;
+        }
+    }
+
+    touch_lru(idx);
+    return metadata_in;
+}
+
+uint32_t CACHE::l2c_prefetcher_cache_fill(uint64_t addr, uint32_t set, uint32_t way,
+        uint8_t prefetch, uint64_t evicted_addr, uint32_t metadata_in)
+{
+    return metadata_in;
+}
+
+void CACHE::l2c_prefetcher_final_stats()
+{
+    cout << "CPU " << cpu << " L2C stream prefetcher final stats" << endl;
+}

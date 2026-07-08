@@ -20,15 +20,22 @@ lab4-memory-scheduling/ramulator/ramulator
 # Ramulator / large simulators build dirs
 lab4-memory-scheduling/ramulator/obj/
 lab4-memory-scheduling/ramulator/ramulator
+
+# ChampSim build artifacts (Lab 5)
+lab5-prefetcher/champsim/obj/
 lab5-prefetcher/champsim/bin/
+lab5-prefetcher/champsim/tracer/gen_synth_trace
+*.bak
 
 # Large course-provided DRAM/CPU traces (downloaded at runtime via scripts)
 *.trace
 !lab4-memory-scheduling/ramulator/cpu.trace
 !lab4-memory-scheduling/ramulator/dram.trace
 lab4-memory-scheduling/ramulator/traces/high-mem-intensity.trace
-lab5-prefetcher/**/traces/
+# Large SPEC CPU traces (download via scripts/download_traces.sh); keep only the
+# small self-generated synthetic streaming trace used for the committed results.
 *.champsimtrace.xz
+!lab5-prefetcher/champsim/traces/synth-stream.champsimtrace.xz
 *.trace.gz
 *.trace.xz
 

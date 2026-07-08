@@ -1,0 +1,12 @@
+ETHz Computer Architecture Lab 5 - L2C Prefetcher Evaluation (ChampSim)
+Synthetic streaming trace (triad kernel), 1M warmup + 4M sim instructions.
+Generated 2026-07-08T07:40Z, g++ 13, single-core.
+NOTE: the SPEC CPU traces (lab_traces.txt) are ~273MB each and were not
+      downloaded on this bandwidth-limited box; this synthetic stream trace
+      exercises the same prefetcher code paths and metrics end-to-end.
+===========================================================================
+prefetcher  IPC      speedup   pf_useful   pf_useless accuracy 
+no          0.2061   1.000     0           0          0.00    %
+next_line   0.2341   1.136     165158      0          100.00  %
+ip_stride   0.2062   1.001     0           0          0.00    %
+stream      0.2685   1.303     205155      0          100.00  %
