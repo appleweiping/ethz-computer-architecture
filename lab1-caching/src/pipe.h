@@ -10,6 +10,20 @@
 #define _PIPE_H_
 
 #include "shell.h"
+#include "cache.h"
+
+/* Main memory access latency (cycles) for an L1 miss, per the Lab 1 handout. */
+#define MEM_LATENCY 50
+
+/* Task-2 tunable cache geometry/policy (defined in pipe.c; defaults match the
+ * handout so a plain build reproduces the graded configuration). */
+extern int           cache_cfg_block;
+extern int           cache_cfg_icache_size;
+extern int           cache_cfg_icache_assoc;
+extern int           cache_cfg_dcache_size;
+extern int           cache_cfg_dcache_assoc;
+extern repl_policy_t cache_cfg_repl;
+extern ins_policy_t  cache_cfg_ins;
 
 /* Pipeline ops (instances of this structure) are high-level representations of
  * the instructions that actually flow through the pipeline. This struct does
@@ -88,7 +102,23 @@ typedef struct Pipe_State {
     /* multiplier stall info */
     int multiplier_stall; /* number of remaining cycles until HI/LO are ready */
 
-    /* place other information here as necessary */
+    /* ---- Lab 1: cache modeling ---------------------------------------- */
+
+    /* L1 instruction and data caches */
+    Cache *icache;
+    Cache *dcache;
+
+    /* Instruction-cache miss stall: the fetch stage sets this to MEM_LATENCY
+     * on a miss and decrements it each cycle. While > 0, fetch produces no new
+     * op. When it reaches 0, the block is filled and fetch resumes. A value of
+     * -1 means "no miss currently in flight". */
+    int imiss_stall;
+    uint32_t imiss_addr;   /* address of the in-flight I-cache miss block */
+
+    /* Data-cache miss stall: analogous, driven by the memory stage. */
+    int dmiss_stall;
+    uint32_t dmiss_addr;   /* address of the in-flight D-cache miss block */
+    int      dmiss_write;  /* was the missing access a store? */
 
 } Pipe_State;
 
@@ -97,6 +127,9 @@ extern Pipe_State pipe;
 
 /* called during simulator startup */
 void pipe_init();
+
+/* print L1 cache statistics to stderr (called on halt) */
+void pipe_print_cache_stats(void);
 
 /* this function calls the others */
 void pipe_cycle();
