@@ -27,11 +27,11 @@ int main(void) {
     return kernels[DPU_INPUT_ARGUMENTS.kernel](); 
 }
 
-// AXPY: Computes AXPY for a cached block 
+// AXPY: Computes y = y + alpha * x for a cached block of l_size elements.
 static void axpy(T *bufferY, T *bufferX, T alpha, unsigned int l_size) {
-
-    //@@ INSERT AXPY CODE
-
+    for (unsigned int i = 0; i < l_size; i++) {
+        bufferY[i] += alpha * bufferX[i];
+    }
 }
 
 // main_kernel1
@@ -66,23 +66,27 @@ int main_kernel1() {
     uint32_t mram_base_addr_X = (uint32_t)DPU_MRAM_HEAP_POINTER;
     uint32_t mram_base_addr_Y = (uint32_t)(DPU_MRAM_HEAP_POINTER + input_size_dpu_bytes_transfer);
 
-    // Initialize a local cache in WRAM to store the MRAM block
-    //@@ INSERT WRAM ALLOCATION HERE
-	
+    // Initialize a local cache in WRAM to store one MRAM block per operand.
+    // Each tasklet needs its own X and Y caches (BLOCK_SIZE bytes each).
+    T *cache_X = (T *) mem_alloc(BLOCK_SIZE);
+    T *cache_Y = (T *) mem_alloc(BLOCK_SIZE);
+
     for(unsigned int byte_index = base_tasklet; byte_index < input_size_dpu_bytes; byte_index += BLOCK_SIZE * NR_TASKLETS){
 
-        // Bound checking
-        //@@ INSERT BOUND CHECKING HERE
+        // Bound checking: the last block may be smaller than BLOCK_SIZE.
+        uint32_t l_size_bytes = (byte_index + BLOCK_SIZE >= input_size_dpu_bytes)
+            ? (input_size_dpu_bytes - byte_index)
+            : BLOCK_SIZE;
 
-        // Load cache with current MRAM block
-        //@@ INSERT MRAM-WRAM TRANSFERS HERE
+        // Load cache with the current MRAM block (X and Y) via DMA.
+        mram_read((__mram_ptr void const *)(mram_base_addr_X + byte_index), cache_X, l_size_bytes);
+        mram_read((__mram_ptr void const *)(mram_base_addr_Y + byte_index), cache_Y, l_size_bytes);
 
-        // Computer vector addition
-        //@@ INSERT CALL TO AXPY FUNCTION HERE
+        // Compute AXPY on the cached block (number of elements = bytes >> DIV).
+        axpy(cache_Y, cache_X, alpha, l_size_bytes >> DIV);
 
-        // Write cache to current MRAM block
-        //@@ INSERT WRAM-MRAM TRANSFER HERE
-
+        // Write the updated Y cache back to the current MRAM block via DMA.
+        mram_write(cache_Y, (__mram_ptr void *)(mram_base_addr_Y + byte_index), l_size_bytes);
     }
 
 #if defined(CYCLES) || defined(INSTRUCTIONS)

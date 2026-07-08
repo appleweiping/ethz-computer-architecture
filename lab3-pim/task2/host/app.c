@@ -124,15 +124,32 @@ int main(int argc, char **argv) {
         }
         DPU_ASSERT(dpu_push_xfer(dpu_set, DPU_XFER_TO_DPU, "DPU_INPUT_ARGUMENTS", 0, sizeof(input_arguments[0]), DPU_XFER_DEFAULT));
 
-        // Copy input arrays
-#ifdef SERIAL // Serial transfers
-
-        //@@ INSERT SERIAL CPU-DPU TRANSFER HERE
-
-#else // Parallel transfers
-
-        //@@ INSERT PARALLEL CPU-DPU TRANSFER HERE
-
+        // Copy input arrays. The DPU MRAM heap holds vector X at offset 0 and
+        // vector Y right after it (offset transfer_size bytes).
+#ifdef SERIAL // Serial transfers: one dpu_copy_to() per DPU, per operand.
+        i = 0;
+        DPU_FOREACH(dpu_set, dpu, i) {
+            DPU_ASSERT(dpu_copy_to(dpu, DPU_MRAM_HEAP_POINTER_NAME, 0,
+                (const void *)(X + input_size_dpu_8bytes * i),
+                input_size_dpu_8bytes * sizeof(T)));
+            DPU_ASSERT(dpu_copy_to(dpu, DPU_MRAM_HEAP_POINTER_NAME,
+                input_size_dpu_8bytes * sizeof(T),
+                (const void *)(Y + input_size_dpu_8bytes * i),
+                input_size_dpu_8bytes * sizeof(T)));
+        }
+#else // Parallel transfers: prepare per-DPU buffers, push both operands.
+        i = 0;
+        DPU_FOREACH(dpu_set, dpu, i) {
+            DPU_ASSERT(dpu_prepare_xfer(dpu, (void *)(X + input_size_dpu_8bytes * i)));
+        }
+        DPU_ASSERT(dpu_push_xfer(dpu_set, DPU_XFER_TO_DPU, DPU_MRAM_HEAP_POINTER_NAME,
+            0, input_size_dpu_8bytes * sizeof(T), DPU_XFER_DEFAULT));
+        i = 0;
+        DPU_FOREACH(dpu_set, dpu, i) {
+            DPU_ASSERT(dpu_prepare_xfer(dpu, (void *)(Y + input_size_dpu_8bytes * i)));
+        }
+        DPU_ASSERT(dpu_push_xfer(dpu_set, DPU_XFER_TO_DPU, DPU_MRAM_HEAP_POINTER_NAME,
+            input_size_dpu_8bytes * sizeof(T), input_size_dpu_8bytes * sizeof(T), DPU_XFER_DEFAULT));
 #endif
         if(rep >= p.n_warmup)
             stop(&timer, 1); // Stop timer (CPU-DPU transfers)
@@ -163,15 +180,22 @@ int main(int argc, char **argv) {
         if(rep >= p.n_warmup)
             start(&timer, 3, rep - p.n_warmup); // Start timer (DPU-CPU transfers)
         i = 0;
-        // Copy output array
-#ifdef SERIAL // Serial transfers
-
-        //@@ INSERT SERIAL DPU-CPU TRANSFER HERE
-
-#else // Parallel transfers
-
-        //@@ INSERT PARALLEL DPU-CPU TRANSFER HERE
-
+        // Copy output array (the updated Y) back from each DPU's MRAM.
+#ifdef SERIAL // Serial transfers: one dpu_copy_from() per DPU.
+        i = 0;
+        DPU_FOREACH(dpu_set, dpu, i) {
+            DPU_ASSERT(dpu_copy_from(dpu, DPU_MRAM_HEAP_POINTER_NAME,
+                input_size_dpu_8bytes * sizeof(T),
+                (void *)(Y + input_size_dpu_8bytes * i),
+                input_size_dpu_8bytes * sizeof(T)));
+        }
+#else // Parallel transfers.
+        i = 0;
+        DPU_FOREACH(dpu_set, dpu, i) {
+            DPU_ASSERT(dpu_prepare_xfer(dpu, (void *)(Y + input_size_dpu_8bytes * i)));
+        }
+        DPU_ASSERT(dpu_push_xfer(dpu_set, DPU_XFER_FROM_DPU, DPU_MRAM_HEAP_POINTER_NAME,
+            input_size_dpu_8bytes * sizeof(T), input_size_dpu_8bytes * sizeof(T), DPU_XFER_DEFAULT));
 #endif
         if(rep >= p.n_warmup)
             stop(&timer, 3); // Stop timer (DPU-CPU transfers)
