@@ -12,8 +12,10 @@ basesim
 */basesim
 lab*/sim
 lab*/basesim
-ramulator
 *.stackdump
+
+# Ramulator built binary (the directory itself must NOT be ignored)
+lab4-memory-scheduling/ramulator/ramulator
 
 # Ramulator / large simulators build dirs
 lab4-memory-scheduling/ramulator/obj/
