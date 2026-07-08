@@ -54,6 +54,8 @@ Current Row Policies:
 #include <list>
 #include <functional>
 #include <cassert>
+#include <algorithm>   // std::sort for ATLAS thread ranking
+#include <utility>
 
 using namespace std;
 
@@ -70,15 +72,107 @@ public:
     Controller<T>* ctrl;
 
     enum class Type {
-        FCFS, FRFCFS, FRFCFS_Cap, FRFCFS_PriorHit, MAX
+        FCFS, FRFCFS, FRFCFS_Cap, FRFCFS_PriorHit,
+        ATLAS,   // Adaptive per-Thread Least-Attained-Service (Kim et al., HPCA 2010)
+        BLISS,   // Blacklisting memory scheduler (Subramanian et al., ICCD 2014)
+        MAX
     } type = Type::FRFCFS_Cap; //Change this line to change scheduling policy
 
     long cap = 16; //Change this line to change cap
 
+    /* ================= ATLAS state (per-thread least-attained-service) ======
+     * Default configuration from the ATLAS paper (end of Section 6):
+     *   quantum length = 10M cycles, alpha (aging weight) = 0.875, T = 100K.
+     * We maintain, per core:
+     *   - atlas_service   : attained service in the current quantum (bytes ~ #reqs)
+     *   - atlas_total     : aged total attained service (TotalAS in the paper)
+     *   - atlas_rank      : lower rank == higher priority (least-attained first)
+     * At each quantum boundary the total service is aged and threads are ranked.
+     */
+    static const long   ATLAS_QUANTUM   = 10000000; // 10M cycles
+    static constexpr double ATLAS_ALPHA = 0.875;
+    static const long   ATLAS_THRESHOLD = 100000;   // T: starvation threshold
+    map<int, double> atlas_service;   // service attained this quantum
+    map<int, double> atlas_total;     // aged total attained service
+    map<int, int>    atlas_rank;      // computed thread ranking (0 == highest prio)
+    long atlas_last_quantum = 0;
+
+    /* ================= BLISS state (blacklisting) ============================
+     * Default configuration from the BLISS paper (end of Section 6.5):
+     *   Blacklisting Threshold = 4, Clearing Interval = 10K cycles.
+     * A core becomes blacklisted once it has been served >= 4 requests in a row.
+     * Non-blacklisted cores are prioritized over blacklisted ones; ties fall back
+     * to FR-FCFS. Blacklists (and the run-length counter) clear every 10K cycles.
+     */
+    static const int  BLISS_THRESHOLD = 4;
+    static const long BLISS_CLEAR_INTERVAL = 10000;
+    map<int, bool> bliss_blacklist;   // is this core currently blacklisted?
+    int  bliss_last_core = -1;        // last core served (for run-length)
+    int  bliss_run_length = 0;        // consecutive requests served to last_core
+    long bliss_last_clear = 0;
+
     Scheduler(Controller<T>* ctrl) : ctrl(ctrl) {}
+
+    /* --- ATLAS: age total attained service and re-rank threads each quantum. */
+    void atlas_maybe_rerank()
+    {
+        long clk = this->ctrl->clk;
+        if (clk - atlas_last_quantum < ATLAS_QUANTUM)
+            return;
+        atlas_last_quantum = clk;
+
+        // TotalAS = alpha * TotalAS + (1 - alpha) * service_this_quantum, then
+        // reset the per-quantum service. Rank ascending by TotalAS (least first).
+        vector<pair<double,int>> order;
+        for (auto& kv : atlas_service) {
+            int core = kv.first;
+            atlas_total[core] = ATLAS_ALPHA * atlas_total[core]
+                              + (1.0 - ATLAS_ALPHA) * kv.second;
+            order.push_back({atlas_total[core], core});
+            kv.second = 0.0;
+        }
+        sort(order.begin(), order.end());  // ascending: least attained service first
+        for (size_t i = 0; i < order.size(); i++)
+            atlas_rank[order[i].second] = (int)i;  // 0 == highest priority
+    }
+
+    /* --- BLISS: clear blacklists periodically. */
+    void bliss_maybe_clear()
+    {
+        long clk = this->ctrl->clk;
+        if (clk - bliss_last_clear < BLISS_CLEAR_INTERVAL)
+            return;
+        bliss_last_clear = clk;
+        bliss_blacklist.clear();
+        bliss_last_core = -1;
+        bliss_run_length = 0;
+    }
+
+    /* --- Record that `req` was selected for service this cycle (updates the
+     *     per-thread service counters that ATLAS and BLISS rank on). Called by
+     *     the Controller right after a request is chosen. */
+    void on_served(list<Request>::iterator req)
+    {
+        int core = req->coreid;
+        // ATLAS: accumulate attained service (one request ~ one service unit).
+        atlas_service[core] += 1.0;
+        // BLISS: track the run-length of consecutive requests to the same core.
+        if (core == bliss_last_core) {
+            bliss_run_length++;
+        } else {
+            bliss_last_core = core;
+            bliss_run_length = 1;
+        }
+        if (bliss_run_length >= BLISS_THRESHOLD)
+            bliss_blacklist[core] = true;
+    }
 
     list<Request>::iterator get_head(list<Request>& q)
     {
+        // Advance ATLAS/BLISS epoch state before making a decision.
+        if (type == Type::ATLAS) atlas_maybe_rerank();
+        if (type == Type::BLISS) bliss_maybe_clear();
+
         // TODO make the decision at compile time
         if (type != Type::FRFCFS_PriorHit) {
             //If queue is empty, return end of queue
@@ -91,7 +185,7 @@ public:
                 head = compare[int(type)](head, itr);
 
             return head;
-        } 
+        }
         else { //Code to get around edge cases for FRFCFS_PriorHit
             
        //If queue is empty, return end of queue
@@ -201,6 +295,51 @@ private:
                 return req2;
             }
 
+            if (req1->arrive <= req2->arrive) return req1;
+            return req2;},
+
+        // ATLAS: Adaptive per-Thread Least-Attained-Service.
+        // Priority order (Kim et al., HPCA 2010, Section 4):
+        //   1. lower thread rank (= least attained service) wins;
+        //   2. within the same thread/rank, fall back to FR-FCFS
+        //      (ready row-buffer hits first, then older arrival).
+        // A starvation threshold T de-prioritizes a thread whose oldest request
+        // has waited longer than T, so it is served ahead of the ranking.
+        [this] (ReqIter req1, ReqIter req2) {
+            long clk = this->ctrl->clk;
+            bool starve1 = (clk - req1->arrive) > ATLAS_THRESHOLD;
+            bool starve2 = (clk - req2->arrive) > ATLAS_THRESHOLD;
+            if (starve1 ^ starve2)
+                return starve1 ? req1 : req2;     // rescue the starving request
+
+            int r1 = atlas_rank.count(req1->coreid) ? atlas_rank[req1->coreid] : 0;
+            int r2 = atlas_rank.count(req2->coreid) ? atlas_rank[req2->coreid] : 0;
+            if (r1 != r2)
+                return (r1 < r2) ? req1 : req2;   // least attained service first
+
+            // same thread priority -> FR-FCFS tie-break
+            bool ready1 = this->ctrl->is_ready(req1);
+            bool ready2 = this->ctrl->is_ready(req2);
+            if (ready1 ^ ready2)
+                return ready1 ? req1 : req2;
+            if (req1->arrive <= req2->arrive) return req1;
+            return req2;},
+
+        // BLISS: Blacklisting memory scheduler.
+        // Priority order (Subramanian et al., ICCD 2014, Section 4):
+        //   1. non-blacklisted requests are prioritized over blacklisted ones;
+        //   2. within the same blacklist group, fall back to FR-FCFS.
+        [this] (ReqIter req1, ReqIter req2) {
+            bool bl1 = bliss_blacklist.count(req1->coreid) && bliss_blacklist[req1->coreid];
+            bool bl2 = bliss_blacklist.count(req2->coreid) && bliss_blacklist[req2->coreid];
+            if (bl1 ^ bl2)
+                return bl1 ? req2 : req1;         // prefer the non-blacklisted app
+
+            // same blacklist group -> FR-FCFS tie-break
+            bool ready1 = this->ctrl->is_ready(req1);
+            bool ready2 = this->ctrl->is_ready(req2);
+            if (ready1 ^ ready2)
+                return ready1 ? req1 : req2;
             if (req1->arrive <= req2->arrive) return req1;
             return req2;}
     };

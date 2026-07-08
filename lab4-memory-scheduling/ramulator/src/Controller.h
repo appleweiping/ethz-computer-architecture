@@ -112,6 +112,19 @@ public:
         refresh(new Refresh<T>(this)),
         cmd_trace_files(channel->children.size())
     {
+        // Select the memory scheduling policy from the config (default keeps the
+        // scheduler's own compiled-in default). Lets Lab 4 evaluate FCFS/FRFCFS/
+        // FRFCFS_Cap/FRFCFS_PriorHit/ATLAS/BLISS without recompiling.
+        if (configs.contains("scheduler")) {
+            const std::string s = configs["scheduler"];
+            if      (s == "FCFS")            scheduler->type = Scheduler<T>::Type::FCFS;
+            else if (s == "FRFCFS")          scheduler->type = Scheduler<T>::Type::FRFCFS;
+            else if (s == "FRFCFS_Cap")      scheduler->type = Scheduler<T>::Type::FRFCFS_Cap;
+            else if (s == "FRFCFS_PriorHit") scheduler->type = Scheduler<T>::Type::FRFCFS_PriorHit;
+            else if (s == "ATLAS")           scheduler->type = Scheduler<T>::Type::ATLAS;
+            else if (s == "BLISS")           scheduler->type = Scheduler<T>::Type::BLISS;
+        }
+
         record_cmd_trace = configs.record_cmd_trace();
         print_cmd_trace = configs.print_cmd_trace();
         if (record_cmd_trace){
@@ -409,6 +422,9 @@ public:
         if (req->is_first_command) {
             req->is_first_command = false;
             int coreid = req->coreid;
+            // Notify ATLAS/BLISS that this request is being served so they can
+            // update per-thread attained-service / consecutive-service state.
+            scheduler->on_served(req);
             if (req->type == Request::Type::READ || req->type == Request::Type::WRITE) {
               channel->update_serving_requests(req->addr_vec.data(), 1, clk);
             }

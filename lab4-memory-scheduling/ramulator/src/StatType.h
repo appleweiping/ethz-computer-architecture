@@ -9,6 +9,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
+#include <cstdint>   /* uint16_t / uint64_t -- needed on gcc >= 13 which no
+                        longer includes this transitively (Ramulator build fix) */
 
 namespace ramulator {
 

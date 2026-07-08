@@ -1,0 +1,15 @@
+ETHz Computer Architecture Lab 4 - Memory Request Scheduling (ATLAS + BLISS)
+Ramulator DDR4, 200M insts/core. Generated 2026-07-08T06:59Z, g++ 13
+ATLAS: quantum=10M, alpha=0.875, T=100K.  BLISS: threshold=4, clear=10K.
+===========================================================================
+
+Single-core alone baselines (FRFCFS): high=400904049 cycles, low=67230388 cycles
+
+2-core workload: {high-mem, low-mem} (memory contention)
+  IT = sum of per-core IPC.  MS = max per-core slowdown vs alone.
+scheduler    c0_cycs(H)     c1_cycs(L)     IPC0       IPC1       IT       MaxSlow 
+FCFS         416056876      67635473       0.4807     2.9570     3.4377   1.038   
+FRFCFS       400411743      67425351       0.4995     2.9662     3.4657   1.003   
+FRFCFS_Cap   400775887      67922572       0.4990     2.9445     3.4436   1.010   
+ATLAS        401010783      67409265       0.4987     2.9670     3.4657   1.003   
+BLISS        401932497      67839769       0.4976     2.9481     3.4457   1.009   
