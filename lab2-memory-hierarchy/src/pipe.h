@@ -10,6 +10,21 @@
 #define _PIPE_H_
 
 #include "shell.h"
+#include "cache.h"
+#include "memsys.h"
+
+/* Lab 2: L1 misses no longer stall a constant 50 cycles; they issue a request
+ * into the memory hierarchy (L2 + DRAM) and wait for a variable-latency fill. */
+
+/* Task-2 tunable cache geometry/policy (defined in pipe.c; defaults match the
+ * handout so a plain build reproduces the graded configuration). */
+extern int           cache_cfg_block;
+extern int           cache_cfg_icache_size;
+extern int           cache_cfg_icache_assoc;
+extern int           cache_cfg_dcache_size;
+extern int           cache_cfg_dcache_assoc;
+extern repl_policy_t cache_cfg_repl;
+extern ins_policy_t  cache_cfg_ins;
 
 /* Pipeline ops (instances of this structure) are high-level representations of
  * the instructions that actually flow through the pipeline. This struct does
@@ -88,7 +103,23 @@ typedef struct Pipe_State {
     /* multiplier stall info */
     int multiplier_stall; /* number of remaining cycles until HI/LO are ready */
 
-    /* place other information here as necessary */
+    /* ---- Lab 1/2: cache modeling -------------------------------------- */
+
+    /* L1 instruction and data caches */
+    Cache *icache;
+    Cache *dcache;
+
+    /* Instruction-cache miss: on a miss the fetch stage issues a request into
+     * the memory hierarchy and records the handle. While imiss_handle != -1 it
+     * polls memsys_done() each cycle; on completion it fills the I-cache and
+     * resumes. imiss_handle == -1 means no I-cache miss in flight. */
+    mem_handle_t imiss_handle;
+    uint32_t     imiss_addr;   /* address of the in-flight I-cache miss block */
+
+    /* Data-cache miss: analogous, driven by the memory stage. */
+    mem_handle_t dmiss_handle;
+    uint32_t     dmiss_addr;   /* address of the in-flight D-cache miss block */
+    int          dmiss_write;  /* was the missing access a store? */
 
 } Pipe_State;
 
@@ -97,6 +128,9 @@ extern Pipe_State pipe;
 
 /* called during simulator startup */
 void pipe_init();
+
+/* print L1 cache statistics to stderr (called on halt) */
+void pipe_print_cache_stats(void);
 
 /* this function calls the others */
 void pipe_cycle();

@@ -1,0 +1,41 @@
+ETHz Computer Architecture Lab 2 - Memory Hierarchy (L2 + DRAM) results
+Generated on WSL2 Ubuntu, gcc 13, 2026-07-08T06:22Z
+L2: 256KB 16-way 32B, 16 MSHRs; DRAM: 1ch/1rank/8banks, FR-FCFS, open-row
+===========================================================================
+benchmark                  base-cyc   l2dram-cyc  
+inputs/cache/test1.x       524294     1841692     
+      I-cache: 524291 accesses, 524289 hits, 2 misses, hit-rate 100.00%
+      D-cache: 131072 accesses, 122879 hits, 8193 misses, hit-rate 93.75% (6145 dirty evictions)
+      L2-cache: 8195 accesses, 0 hits, 8195 misses, hit-rate 0.00%
+      DRAM: 8195 reads, row-hits 8160, row-misses 8, row-conflicts 27
+
+inputs/long/primes.x       2995487    3325405     
+      I-cache: 2995484 accesses, 2995480 hits, 4 misses, hit-rate 100.00%
+      D-cache: 449602 accesses, 447554 hits, 2048 misses, hit-rate 99.54% (0 dirty evictions)
+      L2-cache: 2052 accesses, 0 hits, 2052 misses, hit-rate 0.00%
+      DRAM: 2052 reads, row-hits 2040, row-misses 8, row-conflicts 4
+
+inputs/long/primes.x (L1D=1KB) 2995487    6326185     
+      I-cache: 2995484 accesses, 2995480 hits, 4 misses, hit-rate 100.00%
+      D-cache: 449602 accesses, 247501 hits, 202101 misses, hit-rate 55.05% (200581 dirty evictions)
+      L2-cache: 3572 accesses, 1520 hits, 2052 misses, hit-rate 42.55%
+      DRAM: 2052 reads, row-hits 2040, row-misses 8, row-conflicts 4
+
+inputs/random/random1.x    2635       45905       
+      I-cache: 2104 accesses, 1841 hits, 263 misses, hit-rate 87.50%
+      D-cache: 249 accesses, 248 hits, 1 misses, hit-rate 99.60% (0 dirty evictions)
+      L2-cache: 264 accesses, 0 hits, 264 misses, hit-rate 0.00%
+      DRAM: 264 reads, row-hits 254, row-misses 8, row-conflicts 2
+
+inputs/long/repmovs.x      4515       11473       
+      I-cache: 4512 accesses, 4507 hits, 5 misses, hit-rate 99.89%
+      D-cache: 1000 accesses, 974 hits, 26 misses, hit-rate 97.40% (0 dirty evictions)
+      L2-cache: 31 accesses, 0 hits, 31 misses, hit-rate 0.00%
+      DRAM: 31 reads, row-hits 17, row-misses 8, row-conflicts 6
+
+inputs/medium/memtest0.x   36         1436        
+      I-cache: 33 accesses, 28 hits, 5 misses, hit-rate 84.85%
+      D-cache: 16 accesses, 15 hits, 1 misses, hit-rate 93.75% (0 dirty evictions)
+      L2-cache: 6 accesses, 0 hits, 6 misses, hit-rate 0.00%
+      DRAM: 5 reads, row-hits 0, row-misses 4, row-conflicts 1
+

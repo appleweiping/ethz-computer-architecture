@@ -30,10 +30,77 @@ void print_op(Pipe_Op *op)
 /* global pipeline state */
 Pipe_State pipe;
 
+/* ---- Lab 1 Task 2: tunable cache geometry / policy -----------------------
+ * These default to the exact configuration specified in the handout so that a
+ * plain `make run` reproduces the graded behaviour. The Task-2 benchmark
+ * driver (tools/sweep.py) overrides them via environment variables read in
+ * main() to sweep size / block size / associativity / replacement / insertion.
+ */
+int           cache_cfg_block        = 32;
+int           cache_cfg_icache_size  = 8  * 1024;
+int           cache_cfg_icache_assoc = 4;
+int           cache_cfg_dcache_size  = 64 * 1024;
+int           cache_cfg_dcache_assoc = 8;
+repl_policy_t cache_cfg_repl         = REPL_LRU;
+ins_policy_t  cache_cfg_ins          = INS_MRU;
+
 void pipe_init()
 {
     memset(&pipe, 0, sizeof(Pipe_State));
     pipe.PC = 0x00400000;
+
+    /* Task-2 exploration: allow the benchmark harness to override the cache
+     * geometry / policy via environment variables. When unset, the compiled-in
+     * defaults (which match the handout) are used, so `make run` is unaffected. */
+    {
+        const char *e;
+        if ((e = getenv("CA_BLOCK")))        cache_cfg_block        = atoi(e);
+        if ((e = getenv("CA_ICACHE_SIZE")))  cache_cfg_icache_size  = atoi(e);
+        if ((e = getenv("CA_ICACHE_ASSOC"))) cache_cfg_icache_assoc = atoi(e);
+        if ((e = getenv("CA_DCACHE_SIZE")))  cache_cfg_dcache_size  = atoi(e);
+        if ((e = getenv("CA_DCACHE_ASSOC"))) cache_cfg_dcache_assoc = atoi(e);
+        if ((e = getenv("CA_REPL")))         cache_cfg_repl = (repl_policy_t)atoi(e);
+        if ((e = getenv("CA_INS")))          cache_cfg_ins  = (ins_policy_t) atoi(e);
+    }
+
+    /* Lab 1 cache configuration (from the handout):
+     *   I-cache: 8 KB, 4-way, 32-byte blocks  -> 64 sets, index = PC[10:5]
+     *   D-cache: 64 KB, 8-way, 32-byte blocks -> 256 sets, index = addr[12:5]
+     * Both use LRU replacement and MRU insertion (the baseline policies).
+     * cache_config_* below let the Task-2 benchmark harness override these. */
+    pipe.icache = cache_new(cache_cfg_icache_size, cache_cfg_block, cache_cfg_icache_assoc,
+                            cache_cfg_repl, cache_cfg_ins, 32);
+    pipe.dcache = cache_new(cache_cfg_dcache_size, cache_cfg_block, cache_cfg_dcache_assoc,
+                            cache_cfg_repl, cache_cfg_ins, 32);
+
+    /* Lab 2: initialize the L2 + DRAM memory hierarchy. */
+    memsys_init();
+
+    pipe.imiss_handle = -1;
+    pipe.dmiss_handle = -1;
+}
+
+/* Print L1 cache statistics. Written to stderr so it never interferes with the
+ * stdout register/stat dump that run.py compares against the baseline. Enabled
+ * unless CA_QUIET_CACHE is set in the environment. */
+void pipe_print_cache_stats(void)
+{
+    if (getenv("CA_QUIET_CACHE")) return;
+    Cache *ic = pipe.icache, *dc = pipe.dcache;
+    if (!ic || !dc) return;
+    double ihr = ic->accesses ? 100.0 * ic->hits / ic->accesses : 0.0;
+    double dhr = dc->accesses ? 100.0 * dc->hits / dc->accesses : 0.0;
+    fprintf(stderr,
+        "\n[cache-stats]\n"
+        "  I-cache: %llu accesses, %llu hits, %llu misses, hit-rate %.2f%%\n"
+        "  D-cache: %llu accesses, %llu hits, %llu misses, hit-rate %.2f%%"
+        " (%llu dirty evictions)\n",
+        (unsigned long long)ic->accesses, (unsigned long long)ic->hits,
+        (unsigned long long)ic->misses, ihr,
+        (unsigned long long)dc->accesses, (unsigned long long)dc->hits,
+        (unsigned long long)dc->misses, dhr,
+        (unsigned long long)dc->dirty_evictions);
+    memsys_print_stats();  /* L2 + DRAM statistics */
 }
 
 void pipe_cycle()
@@ -52,6 +119,11 @@ void pipe_cycle()
     pipe_stage_execute();
     pipe_stage_decode();
     pipe_stage_fetch();
+
+    /* Lab 2: advance the L2 + DRAM memory hierarchy by one cycle. Done after
+     * the pipeline stages so that requests issued this cycle are visible to
+     * the memory controller starting next cycle. */
+    memsys_tick();
 
     /* handle branch recoveries */
     if (pipe.branch_recover) {
@@ -123,8 +195,14 @@ void pipe_stage_wb()
     /* if this was a syscall, perform action */
     if (op->opcode == OP_SPECIAL && op->subop == SUBOP_SYSCALL) {
         if (op->reg_src1_value == 0xA) {
-            pipe.PC = op->pc; /* fetch will do pc += 4, then we stop with correct PC */
+            /* Halt. In the baseline (no-cache) simulator the fetch stage runs
+             * once more in this same cycle and advances PC by 4, leaving the
+             * final PC at op->pc + 4. With cache-miss stalls, fetch may be
+             * mid-stall on this cycle and would not perform that +4, so we set
+             * the final PC explicitly here to reproduce the baseline exactly. */
+            pipe.PC = op->pc + 4;
             RUN_BIT = 0;
+            pipe_print_cache_stats();
         }
     }
 
@@ -142,6 +220,33 @@ void pipe_stage_mem()
 
     /* grab the op out of our input slot */
     Pipe_Op *op = pipe.mem_op;
+
+    /* ---- Lab 2: data cache timing via the memory hierarchy --------------
+     * The D-cache is probed whenever a load/store is in the memory stage. On a
+     * miss the stage issues a request into the L2+DRAM hierarchy and stalls,
+     * polling for completion. When the block is ready it is filled and the
+     * access completes on that same cycle. Non-memory ops pass straight through.
+     */
+    if (op->is_mem) {
+        if (pipe.dmiss_handle >= 0) {
+            /* a data-cache miss is being serviced by the memory hierarchy */
+            if (!memsys_done(pipe.dmiss_handle))
+                return;                 /* keep op in mem stage; still waiting */
+            /* fill cycle: insert the block and complete the access now */
+            cache_fill(pipe.dcache, pipe.dmiss_addr, pipe.dmiss_write);
+            pipe.dmiss_handle = -1;
+        } else {
+            /* fresh access -- probe the data cache. A store that hits marks
+             * the block dirty; a store miss will mark it dirty on fill. */
+            if (!cache_access(pipe.dcache, op->mem_addr, op->mem_write)) {
+                pipe.dmiss_handle = memsys_request(op->mem_addr, op->mem_write, MEM_SRC_MEM);
+                pipe.dmiss_addr   = op->mem_addr;
+                pipe.dmiss_write  = op->mem_write;
+                return;                 /* stall the pipeline for the miss */
+            }
+            /* hit: fall through and perform the access this cycle */
+        }
+    }
 
     uint32_t val = 0;
     if (op->is_mem)
@@ -666,9 +771,38 @@ void pipe_stage_decode()
 
 void pipe_stage_fetch()
 {
+    /* if the machine has halted (syscall 0xA reached writeback this cycle),
+     * do not fetch -- this keeps the final PC identical to the baseline. */
+    if (!RUN_BIT)
+        return;
+
     /* if pipeline is stalled (our output slot is not empty), return */
     if (pipe.decode_op != NULL)
         return;
+
+    /* ---- Lab 2: instruction cache timing via the memory hierarchy -------
+     * The I-cache is probed every cycle. On a miss the fetch stage issues a
+     * request into the L2+DRAM hierarchy and stalls, polling for completion.
+     * When the memory system reports the block is ready, we fill the I-cache
+     * and complete the fetch on that same cycle.
+     */
+    if (pipe.imiss_handle >= 0) {
+        /* a miss is being serviced by the memory hierarchy */
+        if (!memsys_done(pipe.imiss_handle))
+            return;                 /* still waiting on L2/DRAM */
+        /* fill cycle: insert the block, then fall through and fetch */
+        cache_fill(pipe.icache, pipe.imiss_addr, /*is_write=*/0);
+        pipe.imiss_handle = -1;
+    } else {
+        /* fresh access -- probe the instruction cache */
+        if (!cache_probe(pipe.icache, pipe.PC)) {
+            /* miss: issue a request into the memory hierarchy and stall */
+            pipe.imiss_handle = memsys_request(pipe.PC, /*is_write=*/0, MEM_SRC_FETCH);
+            pipe.imiss_addr   = pipe.PC;
+            return;
+        }
+        /* hit: proceed to fetch this cycle */
+    }
 
     /* Allocate an op and send it down the pipeline. */
     Pipe_Op *op = malloc(sizeof(Pipe_Op));
