@@ -1,0 +1,49 @@
+# Build artifacts
+*.o
+*.obj
+*.exe
+*.out
+*.a
+*.so
+*.dylib
+sim
+basesim
+*/sim
+*/basesim
+lab*/sim
+lab*/basesim
+ramulator
+*.stackdump
+
+# Ramulator / large simulators build dirs
+lab4-memory-scheduling/ramulator/obj/
+lab4-memory-scheduling/ramulator/ramulator
+lab5-prefetcher/champsim/bin/
+
+# Large course-provided DRAM/CPU traces (downloaded at runtime via scripts)
+*.trace
+!lab4-memory-scheduling/ramulator/cpu.trace
+!lab4-memory-scheduling/ramulator/dram.trace
+lab4-memory-scheduling/ramulator/traces/high-mem-intensity.trace
+lab5-prefetcher/**/traces/
+*.champsimtrace.xz
+*.trace.gz
+*.trace.xz
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editor / OS
+.vscode/
+.idea/
+*~
+.DS_Store
+__MACOSX/
+Thumbs.db
+
+# temp
+*.tmp
+*.log
